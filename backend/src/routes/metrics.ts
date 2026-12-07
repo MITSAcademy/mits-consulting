@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { prisma } from '../lib/prisma';
 import { requireAuth, requireRole, AuthedRequest } from '../lib/auth';
+import { CERTIFICATE_STAFF_ROLES } from '../lib/studentCertificates';
 
 export const metricsRouter = Router();
 metricsRouter.use(requireAuth);
@@ -165,6 +166,7 @@ metricsRouter.get('/nav-badges', async (req: AuthedRequest, res) => {
     followUpActiveTotalCount,
     salesClosingActiveCount,
     followUpsDueCount,
+    certificatesPendingCount,
   ] = await Promise.all([
     // pendingVaibhav — founder/accounts only
     ['founder', 'accounts'].includes(role)
@@ -245,6 +247,11 @@ metricsRouter.get('/nav-badges', async (req: AuthedRequest, res) => {
       : role === 'founder'
       ? cc({ lifecycle: { in: ['SaleClosing', 'SaleWon'] }, saleClosingSubStatus: { in: ['RP', 'CP', 'C'] }, roshniNextCallOn: { lte: today } })
       : Promise.resolve(0),
+
+    // MITS Edge certificate requests waiting for review — roles that can approve
+    CERTIFICATE_STAFF_ROLES.includes(role)
+      ? prisma.studentCertificate.count({ where: { status: 'REQUESTED' } })
+      : Promise.resolve(0),
   ]);
 
   res.json({
@@ -262,6 +269,7 @@ metricsRouter.get('/nav-badges', async (req: AuthedRequest, res) => {
     followUpActiveTotal: followUpActiveTotalCount,
     salesClosingActive: salesClosingActiveCount,
     followUpsDue: followUpsDueCount,
+    certificatesPending: certificatesPendingCount,
   });
 });
 

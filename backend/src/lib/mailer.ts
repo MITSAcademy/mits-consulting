@@ -227,6 +227,11 @@ export interface SendEmailArgs {
   subject: string;
   body: string;
   replyTo?: string;
+  /** Optional display name for SYSTEM mail sent through the SMTP env-var fallback
+   *  (the address stays the one SMTP_FROM / SMTP_USER authenticates as). Resend
+   *  already sends as "MITS Edge"; the per-user Gmail path uses fromUser.name.
+   *  Unset = unchanged behaviour. */
+  fromName?: string;
   /** When set, send from this user's own Gmail (must have gmailAddress + decrypted appPassword).
    *  If `sendAsAddress` is also set, SMTP auth still uses gmailAddress, but the From: header is
    *  rewritten to sendAsAddress. Workspace admin must enable "Send mail as group address" first. */
@@ -302,6 +307,7 @@ export async function sendEmail(args: SendEmailArgs): Promise<SendEmailResult> {
           subject: args.subject,
           html: htmlBody,
           text: args.body,
+          ...(args.replyTo ? { replyTo: args.replyTo } : {}),
         });
         if (error) throw new Error(error.message);
         console.log('[mailer] system → Resend', data?.id);
@@ -315,7 +321,7 @@ export async function sendEmail(args: SendEmailArgs): Promise<SendEmailResult> {
     try {
       const sys = await getSystemTransporterAsync();
       tx = sys.tx;
-      from = sys.from;
+      from = args.fromName ? withDisplayName(sys.from, args.fromName) : sys.from;
       provider = 'smtp-system';
     } catch (smtpErr) {
       // Both Resend and SMTP failed — log to audit so nothing is silently lost
@@ -393,6 +399,13 @@ export async function sendEmail(args: SendEmailArgs): Promise<SendEmailResult> {
     }
     throw sendErr;
   }
+}
+
+/** '"Old Name" <a@b.c>' or 'a@b.c' -> '"New Name" <a@b.c>'. */
+export function withDisplayName(from: string, name: string): string {
+  const m = /<([^>]+)>/.exec(from);
+  const addr = (m ? m[1] : from).trim();
+  return `"${name.replace(/["\\\r\n]/g, '')}" <${addr}>`;
 }
 
 function escapeHtml(s: string) {

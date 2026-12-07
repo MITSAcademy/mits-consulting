@@ -33,6 +33,7 @@ export async function parkEmail(args: SendEmailArgs, error: unknown): Promise<vo
         body: args.body,
         htmlBody: args.htmlBody ?? null,
         replyTo: args.replyTo ?? null,
+        fromName: args.fromName ?? null,
         skipVaibhavCc: !!args.skipVaibhavCc,
         lastError: String((error as any)?.message || error).slice(0, 500),
         // First retry is a minute out, so a blip clears without waiting.
@@ -87,6 +88,7 @@ export async function drainOutbox(): Promise<{ sent: number; failed: number; ret
         body: row.body,
         htmlBody: row.htmlBody ?? undefined,
         replyTo: row.replyTo ?? undefined,
+        fromName: row.fromName ?? undefined,
         skipVaibhavCc: row.skipVaibhavCc,
         // Must not re-park: that would grow the queue instead of draining it.
         _noPark: true,

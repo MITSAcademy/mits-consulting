@@ -17,6 +17,8 @@ export interface CatalogCourse {
   title: string;
   amount: number; // minor units (cents)
   currency: string;
+  /** Catalog length, e.g. "6 Weeks (42 hrs)" — printed on certificates. */
+  duration?: string;
 }
 
 const BY_ID = new Map<number, CatalogCourse>((catalog as CatalogCourse[]).map((c) => [c.id, c]));

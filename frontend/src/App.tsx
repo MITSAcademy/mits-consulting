@@ -62,6 +62,7 @@ const EnquiriesPage = lazy(() => import('@/pages/EnquiriesPage').then((m) => ({ 
 const StudentsPage = lazy(() => import('@/pages/StudentsPage').then((m) => ({ default: m.StudentsPage })));
 const CustomPaymentsPage = lazy(() => import('@/pages/CustomPaymentsPage').then((m) => ({ default: m.CustomPaymentsPage })));
 const StudentDetailPage = lazy(() => import('@/pages/StudentDetailPage').then((m) => ({ default: m.StudentDetailPage })));
+const StudentCertificatesPage = lazy(() => import('@/pages/StudentCertificatesPage').then((m) => ({ default: m.StudentCertificatesPage })));
 const ResumeSanitisePage = lazy(() => import('@/pages/ResumeSanitisePage').then((m) => ({ default: m.ResumeSanitisePage })));
 const TasksPage = lazy(() => import('@/pages/TasksPage').then((m) => ({ default: m.TasksPage })));
 const LeveragePage = lazy(() => import('@/pages/LeveragePage').then((m) => ({ default: m.LeveragePage })));
@@ -177,6 +178,7 @@ export default function App() {
           <Route path="/enquiries" element={<EnquiriesPage />} />
           <Route path="/students" element={<StudentsPage />} />
           <Route path="/students/:id" element={<StudentDetailPage />} />
+          <Route path="/student-certificates" element={<StudentCertificatesPage />} />
           <Route path="/custom-payments" element={<CustomPaymentsPage />} />
           <Route path="/resume-sanitise" element={<ResumeSanitisePage />} />
           <Route path="/tasks" element={<TasksPage />} />
