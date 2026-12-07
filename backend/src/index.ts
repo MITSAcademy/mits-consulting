@@ -149,7 +149,11 @@ app.get('/api/health', async (_req, res) => {
     // Surface the mail backlog here: a growing pending count or any failed row
     // means notifications are not reaching anyone.
     const mail = await outboxHealth().catch(() => null);
-    res.json({ ok: true, db: true, mail, ts: Date.now() });
+    // Memory in MB, so a climb towards Render's limit is visible without the dashboard.
+    const m = process.memoryUsage();
+    const mb = (n: number) => Math.round(n / 1024 / 1024);
+    const mem = { rss: mb(m.rss), heapUsed: mb(m.heapUsed), heapTotal: mb(m.heapTotal), external: mb(m.external) };
+    res.json({ ok: true, db: true, mail, mem, uptimeSec: Math.round(process.uptime()), ts: Date.now() });
   } catch (err: any) {
     res.status(503).json({ ok: false, db: false, error: err?.message ?? 'DB unreachable' });
   }
@@ -652,11 +656,11 @@ app.listen(PORT, () => {
     console.error(`[checkout] course ${c.id} "${c.title}" is priced at ${c.amount} minor units (test price) and cannot be bought`);
   }
   initScheduler();
-  // Log memory usage every 5 minutes so Render logs show what's growing
+  // Log memory every minute so Render logs show what was growing before a restart
   setInterval(() => {
     const m = process.memoryUsage();
-    console.log(`[mem] rss=${Math.round(m.rss/1024/1024)}MB heap=${Math.round(m.heapUsed/1024/1024)}/${Math.round(m.heapTotal/1024/1024)}MB`);
-  }, 5 * 60 * 1000);
+    console.log(`[mem] rss=${Math.round(m.rss/1024/1024)}MB heap=${Math.round(m.heapUsed/1024/1024)}/${Math.round(m.heapTotal/1024/1024)}MB external=${Math.round(m.external/1024/1024)}MB`);
+  }, 60 * 1000);
 
   // Settle payments whose callback never reached us. Every 5 minutes over the
   // last 3 days; once at boot over 45 days to pick up older strays.

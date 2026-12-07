@@ -8,7 +8,6 @@
  */
 import nodemailer, { Transporter } from 'nodemailer';
 import crypto from 'crypto';
-import { google } from 'googleapis';
 import { Resend } from 'resend';
 import { prisma } from './prisma';
 
@@ -20,64 +19,6 @@ export function smtpConfigured(): boolean {
   return !!(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
 }
 
-/**
- * Send an email via the Gmail REST API (users.messages.send).
- * Bypasses SMTP entirely — works even when Google Workspace disables SMTP OAuth2.
- * Returns the Gmail message ID.
- */
-async function sendViaGmailApi(opts: {
-  gmail: string;
-  refreshToken: string;
-  from: string;
-  to: string | string[];
-  cc?: string | string[];
-  bcc?: string | string[];
-  subject: string;
-  html: string;
-  text: string;
-  attachments?: { filename: string; content: Buffer | string; contentType?: string }[];
-  icsAttachment?: { filename: string; content: string };
-}): Promise<string> {
-  const oAuth2Client = new google.auth.OAuth2(
-    process.env.GOOGLE_CLIENT_ID!,
-    process.env.GOOGLE_CLIENT_SECRET!,
-    process.env.GOOGLE_REDIRECT_URI,
-  );
-  oAuth2Client.setCredentials({ refresh_token: opts.refreshToken });
-
-  // Build a MIME message manually
-  const toList = Array.isArray(opts.to) ? opts.to.join(', ') : opts.to;
-  const ccList = opts.cc ? (Array.isArray(opts.cc) ? opts.cc.join(', ') : opts.cc) : '';
-  const bccList = opts.bcc ? (Array.isArray(opts.bcc) ? opts.bcc.join(', ') : opts.bcc) : '';
-
-  const boundary = `mits_${Date.now().toString(36)}`;
-  const lines: string[] = [
-    `From: ${opts.from}`,
-    `To: ${toList}`,
-    ...(ccList ? [`Cc: ${ccList}`] : []),
-    ...(bccList ? [`Bcc: ${bccList}`] : []),
-    `Subject: ${opts.subject}`,
-    'MIME-Version: 1.0',
-    `Content-Type: multipart/alternative; boundary="${boundary}"`,
-    '',
-    `--${boundary}`,
-    'Content-Type: text/plain; charset=UTF-8',
-    '',
-    opts.text,
-    '',
-    `--${boundary}`,
-    'Content-Type: text/html; charset=UTF-8',
-    '',
-    opts.html,
-    '',
-    `--${boundary}--`,
-  ];
-
-  const raw = Buffer.from(lines.join('\r\n')).toString('base64url');
-  const gmailApi = google.gmail({ version: 'v1', auth: oAuth2Client });
-  const res = await gmailApi.users.messages.send({ userId: 'me', requestBody: { raw } });
-  return res.data.id || 'sent';
-}
 
 /**
  * System sender: tries Gmail REST API via Vaibhav's stored refresh token first
