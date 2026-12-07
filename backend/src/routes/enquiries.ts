@@ -3,7 +3,7 @@ import rateLimit from 'express-rate-limit';
 import { prisma } from '../lib/prisma';
 import { requireAuth, requireRole, AuthedRequest } from '../lib/auth';
 import { audit } from '../lib/audit';
-import { sendEnquiryNotification } from '../lib/enquiryEmail';
+import { sendEnquiryNotification, prepareEnquiryNotification, deliverEnquiryNotification } from '../lib/enquiryEmail';
 
 export const enquiriesRouter = Router();
 
@@ -39,10 +39,13 @@ enquiriesRouter.post('/', submitLimiter, async (req, res) => {
       course: course?.trim() || null,
     },
   });
+  // Store the staff alert in the outbox BEFORE answering, so a restart right
+  // after the 201 (deploy, memory full) cannot lose it. Never throws.
+  const alert = await prepareEnquiryNotification(enquiry);
   res.status(201).json({ ok: true, id: enquiry.id });
 
-  // Fire-and-forget — never let a slow/failed notification block the webhook response.
-  sendEnquiryNotification(enquiry).catch(() => {});
+  // Send after answering — never let a slow notification block the webhook response.
+  deliverEnquiryNotification(alert).catch(() => {});
 });
 
 // Everything below is internal — staff viewing/managing the enquiry inbox.
@@ -50,14 +53,20 @@ enquiriesRouter.use(requireAuth);
 
 // POST /api/enquiries/test-notify — founder only, sends a sample notification email
 enquiriesRouter.post('/test-notify', requireRole('founder'), async (_req, res) => {
-  await sendEnquiryNotification({
+  const result = await sendEnquiryNotification({
     name: 'Rahul Sharma (Test)',
     email: 'rahul.sharma@example.com',
     phone: '9876543210',
     course: 'Python Full Stack',
     message: 'I am interested in enrolling for the next batch. Please share details about fees and schedule.',
   });
-  res.json({ ok: true, message: 'Sample enquiry notification sent.' });
+  // Report what really happened instead of always saying "sent".
+  res.status(result.ok ? 200 : 502).json({
+    ...result,
+    message: result.ok
+      ? `Sample enquiry notification sent (${result.provider}${result.fellBack ? ', Samita Gmail failed so the system sender was used' : ''}).`
+      : `Sample enquiry notification FAILED: ${result.error}${result.queued ? ' (queued for retry)' : ''}`,
+  });
 });
 
 enquiriesRouter.get('/', requireRole(...ALLOWED), async (_req, res) => {

@@ -486,6 +486,7 @@ function NewLeadModal({ onClose }: { onClose: () => void }) {
               <option value="Mitali">Mitali</option>
               <option value="Saikiran">Saikiran</option>
               <option value="Roshni">Roshni</option>
+              <option value="Website">Website</option>
               <option value="Direct">Direct start</option>
               <option value="Others">Others</option>
             </Select>
