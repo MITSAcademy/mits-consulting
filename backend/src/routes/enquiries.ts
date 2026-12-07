@@ -29,24 +29,54 @@ enquiriesRouter.post('/', submitLimiter, async (req, res) => {
 
   const { name, email, phone, message, course } = req.body;
   if (!name?.trim()) return res.status(400).json({ error: 'Name is required' });
+  // The website retries an enquiry until it gets an answer (the Hub may be
+  // restarting). With the same clientId a retry returns the existing row.
+  const clientId = parseClientId(req.body?.clientId);
 
-  const enquiry = await prisma.enquiry.create({
-    data: {
-      name: name.trim(),
-      email: email?.trim() || null,
-      phone: phone?.trim() || null,
-      message: message?.trim() || null,
-      course: course?.trim() || null,
-    },
+  let enquiry = clientId ? await prisma.enquiry.findUnique({ where: { clientId } }) : null;
+  const duplicate = !!enquiry;
+  if (!enquiry) {
+    try {
+      enquiry = await prisma.enquiry.create({
+        data: {
+          clientId,
+          name: String(name).trim(),
+          email: email?.trim() || null,
+          phone: phone?.trim() || null,
+          message: message?.trim() || null,
+          course: course?.trim() || null,
+        },
+      });
+    } catch (e: any) {
+      // Two retries raced: the other one created it.
+      if (e?.code !== 'P2002' || !clientId) throw e;
+      enquiry = await prisma.enquiry.findUnique({ where: { clientId } });
+      if (!enquiry) throw e;
+    }
+  }
+
+  // Claim the staff alert exactly once (also covers "row saved, then the
+  // process died before the alert was stored": the retry claims it).
+  const claimed = await prisma.enquiry.updateMany({
+    where: { id: enquiry.id, alertHeldAt: null },
+    data: { alertHeldAt: new Date() },
   });
-  // Store the staff alert in the outbox BEFORE answering, so a restart right
-  // after the 201 (deploy, memory full) cannot lose it. Never throws.
+  if (claimed.count === 0) {
+    return res.status(200).json({ ok: true, id: enquiry.id, duplicate: true });
+  }
+  // Store the alert in the outbox BEFORE answering, so a restart right after
+  // the answer (deploy, memory full) cannot lose it. Never throws.
   const alert = await prepareEnquiryNotification(enquiry);
-  res.status(201).json({ ok: true, id: enquiry.id });
+  res.status(duplicate ? 200 : 201).json({ ok: true, id: enquiry.id, duplicate });
 
   // Send after answering — never let a slow notification block the webhook response.
   deliverEnquiryNotification(alert).catch(() => {});
 });
+
+/** A website-generated id: 8-64 letters, digits or dashes; anything else is ignored. */
+export function parseClientId(raw: unknown): string | null {
+  return typeof raw === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(raw) ? raw : null;
+}
 
 // Everything below is internal — staff viewing/managing the enquiry inbox.
 enquiriesRouter.use(requireAuth);

@@ -290,10 +290,11 @@ clientsRouter.get('/:id', async (req: AuthedRequest, res) => {
   if (req.user!.role === 'lead' && !['Active', 'LeverageGranted'].includes(client.lifecycle)) {
     return res.status(403).json({ error: 'Access restricted: this client is in the demo pipeline.' });
   }
-  // Strip the large base64 blob from the default fetch — use GET /:id/engagement-letter/file to download
-  const { engagementLetterFileB64: _elb64, ...clientWithoutBlob } = client as any;
-  const hasEngagementLetterFile = !!_elb64;
-  res.json(redactClient({ ...clientWithoutBlob, hasEngagementLetterFile }, req.user!));
+  // The PDF itself is never loaded here (omitted in lib/prisma.ts); only whether
+  // one exists. Download: GET /:id/engagement-letter/file.
+  const hasEngagementLetterFile =
+    (await prisma.client.count({ where: { id: client.id, engagementLetterFileB64: { not: null } } })) > 0;
+  res.json(redactClient({ ...client, hasEngagementLetterFile }, req.user!));
 });
 
 const allowedFields = [
