@@ -1,4 +1,4 @@
-// Pulls course prices from the mits-web repo into src/lib/courseCatalog.data.json.
+// Pulls course prices (and durations) from the mits-web repo into src/lib/courseCatalog.data.json.
 //
 // mits-web owns the catalog: scripts/catalog/*.mjs is the source of truth, and
 // `node scripts/build-course-catalog.mjs` there emits lib/course-prices.json.
@@ -39,7 +39,18 @@ const courses = raw.map((c) => {
     console.error(`Price out of sane range for ${c.id}: ${c.price}`);
     process.exit(1);
   }
-  return { id: c.id, title: c.title, amount: Math.round(c.price * 100), currency: c.currency };
+  if (c.duration != null && (typeof c.duration !== 'string' || c.duration.length > 60)) {
+    console.error(`Malformed duration for ${c.id}: ${JSON.stringify(c.duration)}`);
+    process.exit(1);
+  }
+  // duration is printed on certificates; older course-prices.json files lack it.
+  return {
+    id: c.id,
+    title: c.title,
+    amount: Math.round(c.price * 100),
+    currency: c.currency,
+    ...(c.duration ? { duration: c.duration } : {}),
+  };
 });
 
 const ids = new Set(courses.map((c) => c.id));

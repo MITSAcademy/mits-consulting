@@ -56,6 +56,7 @@ import { studentAuthRouter } from './routes/studentAuth';
 import { studentCheckoutRouter } from './routes/studentCheckout';
 import { studentsRouter } from './routes/students';
 import { customPayRouter, customPaymentsRouter } from './routes/customPayments';
+import { studentCertificatesRouter, publicCertificatesRouter, staffCertificatesRouter } from './routes/studentCertificates';
 import { reconcilePendingCustomPayments } from './lib/customPayments';
 import { resumeSanitiseRouter } from './routes/resumeSanitise';
 import { banksRouter } from './routes/banks';
@@ -181,6 +182,9 @@ app.use('/api/contacts', contactsRouter);
 app.use('/api/enquiries', enquiriesRouter);
 app.use('/api/student', studentAuthRouter); // public — mitsedge.com students
 app.use('/api/student/checkout', studentCheckoutRouter);
+app.use('/api/student/me/certificates', studentCertificatesRouter); // learner (student bearer)
+app.use('/api/public/certificates', publicCertificatesRouter); // public — no auth, mitsedge.com verification
+app.use('/api/student-certificates', staffCertificatesRouter); // staff-facing
 app.use('/api/students', studentsRouter); // staff-facing
 app.use('/api/pay', customPayRouter); // public — mitsedge.com/pay, custom-amount payments
 app.use('/api/custom-payments', customPaymentsRouter); // staff-facing

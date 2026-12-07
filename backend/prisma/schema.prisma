@@ -1418,8 +1418,9 @@ model Student {
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
-  purchases StudentPurchase[]
-  otps      StudentOtp[]
+  purchases    StudentPurchase[]
+  otps         StudentOtp[]
+  certificates StudentCertificate[]
 
   @@index([createdAt]) // Students list is newest-first
 }
@@ -1464,9 +1465,44 @@ model StudentPurchase {
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
+  certificate StudentCertificate?
+
   @@index([studentId, createdAt]) // a student's purchase history
   @@index([status]) // reconciliation sweeps over stuck PENDING rows
   @@index([buyerEmail]) // support looking a payment up from the buyer's email
+}
+
+// MITS Edge certificate of completion. The learner applies from mitsedge.com
+// once they finish a paid course; staff approve it in the Hub, which assigns
+// the number, renders the PDF and emails it. One certificate per paid purchase.
+model StudentCertificate {
+  id                String          @id @default(cuid())
+  number            String?         @unique // assigned at issue, e.g. "ME-26-000123"
+  studentId         String
+  student           Student         @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  purchaseId        String          @unique
+  purchase          StudentPurchase @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
+  courseId          Int
+  courseTitle       String // printed course name (staff may edit at approval)
+  nameOnCertificate String // learner's requested name; staff may correct
+  duration          String? // printed duration, e.g. "6 Months (180 hrs)"
+  grade             String? // optional, printed only when set
+  completedOn       DateTime? // date printed on the certificate
+  status            String          @default("REQUESTED") // REQUESTED | ISSUED | REJECTED | REVOKED
+  learnerNote       String?
+  rejectionNote     String?
+  revokedReason     String?
+  reviewedById      String?
+  reviewedByName    String?
+  reviewedAt        DateTime?
+  issuedAt          DateTime?
+  emailSentAt       DateTime?
+  pdfB64            String?         @db.Text
+  requestedAt       DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  @@index([status])
+  @@index([studentId])
 }
 
 // Durable outbox for system notifications. A notification that cannot be

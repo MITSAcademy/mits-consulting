@@ -13,7 +13,7 @@ import {
   Building2, History, Settings, LogOut, Moon, Calendar, ChevronsLeft, ChevronsRight,
   TableProperties, CalendarDays, AlertTriangle, Link, BarChart2, BarChart3, ToggleRight,
   Sparkles, X, Bug, Handshake, ShieldAlert, Search, ClipboardCheck, Brain, FileMinus,
-  GraduationCap,
+  GraduationCap, Award,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -151,6 +151,7 @@ const NAV: NavItem[] = [
   { section: 'sales', page: '/contacts', label: 'Contacts', icon: Users, roles: ['founder', 'manager', 'sales_closer'] },
   { section: 'sales', page: '/enquiries', label: 'Website enquiries', icon: Inbox, roles: ['founder', 'manager', 'demo_lead', 'sales_closer'] },
   { section: 'sales', page: '/students', label: 'Students', icon: GraduationCap, roles: ['founder', 'manager', 'sales_closer'] },
+  { section: 'sales', page: '/student-certificates', label: 'Certificates', icon: Award, roles: ['founder', 'manager', 'lead', 'account_manager', 'sales_closer'] },
   { section: 'sales', page: '/custom-payments', label: 'Custom payments', icon: DollarSign, roles: ['founder', 'manager', 'sales_closer'] },
 
   // ── Client success (team-scoped for manager/lead/AM) ─────────────────
