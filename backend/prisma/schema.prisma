@@ -1484,14 +1484,19 @@ model StudentCertificate {
   purchase          StudentPurchase @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
   courseId          Int
   courseTitle       String // printed course name (staff may edit at approval)
-  nameOnCertificate String // learner's requested name; staff may correct
+  nameOnCertificate String // name printed on the certificate; staff may correct
+  requestedName     String? // the name the learner first asked for; set at apply, never overwritten
   duration          String? // printed duration, e.g. "6 Months (180 hrs)"
-  grade             String? // optional, printed only when set
+  grade             String? // kept for later; not accepted or printed until management defines grading
   completedOn       DateTime? // date printed on the certificate
   status            String          @default("REQUESTED") // REQUESTED | ISSUED | REJECTED | REVOKED
   learnerNote       String?
   rejectionNote     String?
+  completionNote    String? // staff only: how completion was confirmed (never shown to learners or public)
   revokedReason     String?
+  revokedById       String?
+  revokedByName     String?
+  revokedAt         DateTime?
   reviewedById      String?
   reviewedByName    String?
   reviewedAt        DateTime?
@@ -1518,6 +1523,8 @@ model EmailOutbox {
   body     String
   htmlBody String?
   replyTo  String?
+  // Sender display name (e.g. "MITS Edge"), so a retried mail keeps it.
+  fromName String?
 
   // 'skipVaibhavCc' and friends are rebuilt from this on retry. Attachments are
   // deliberately not persisted: every caller that parks mail here sends plain

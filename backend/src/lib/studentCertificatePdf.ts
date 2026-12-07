@@ -22,12 +22,16 @@ export interface StudentCertificatePdfInput {
   name: string;
   courseTitle: string;
   duration?: string | null;
-  grade?: string | null;
+  // No grade: grading is not defined yet (management, 7 Dec 2026), so the
+  // certificate prints no grade line. The DB column is kept for later.
   completedOn: Date;
   verifyUrl: string;
 }
 
-export const VERIFY_BASE_URL = 'https://mitsedge.com/certificate-verification';
+/** Printed under the signature line (management decision, 7 Dec 2026). */
+export const CERTIFICATE_SIGNATORY = 'Samita Gupta';
+
+export const VERIFY_BASE_URL ='https://mitsedge.com/certificate-verification';
 
 export function verifyUrlFor(number: string): string {
   return `${VERIFY_BASE_URL}?no=${encodeURIComponent(number)}`;
@@ -135,7 +139,6 @@ export async function buildStudentCertificatePdf(input: StudentCertificatePdfInp
   const name = toWinAnsi(input.name.trim());
   const courseTitle = toWinAnsi(input.courseTitle.trim());
   const duration = input.duration?.trim() ? toWinAnsi(input.duration.trim()) : '';
-  const grade = input.grade?.trim() ? toWinAnsi(input.grade.trim()) : '';
 
   return new Promise<Buffer>((resolve, reject) => {
     const doc = new PDFDocument({
@@ -206,7 +209,6 @@ export async function buildStudentCertificatePdf(input: StudentCertificatePdfInp
         y += 19;
       };
       if (duration) detail(`Course duration: ${duration}`);
-      if (grade) detail(`Grade: ${grade}`);
       detail(`Completed on ${formatCertificateDate(input.completedOn)}`);
 
       // ── Footer ─────────────────────────────────────────────────────────────
@@ -219,11 +221,12 @@ export async function buildStudentCertificatePdf(input: StudentCertificatePdfInp
       doc.font('Helvetica').fontSize(9).fillColor(GREY)
         .text('Verify at mitsedge.com/certificate-verification', left, footerY + 17, { lineBreak: false });
 
-      // Centre: signature line. No signature image and no stamp.
+      // Centre: signature line with the signatory's printed name (management, 7 Dec 2026:
+      // Samita Gupta). No signature image and no stamp.
       const sigY = footerY + 8;
       doc.lineWidth(0.8).strokeColor(INK).moveTo(W / 2 - 95, sigY).lineTo(W / 2 + 95, sigY).stroke();
-      centred(doc, 'Authorised signatory', sigY + 7, 'Helvetica', 10, GREY);
-      centred(doc, 'MITS Edge', sigY + 22, 'Helvetica-Bold', 10, NAVY);
+      centred(doc, CERTIFICATE_SIGNATORY, sigY + 7, 'Helvetica-Bold', 11, INK);
+      centred(doc, 'Authorised signatory, MITS Edge', sigY + 23, 'Helvetica', 9.5, GREY);
 
       // Right: QR code to the verification page.
       const qrSize = 84;

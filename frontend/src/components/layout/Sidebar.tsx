@@ -151,7 +151,7 @@ const NAV: NavItem[] = [
   { section: 'sales', page: '/contacts', label: 'Contacts', icon: Users, roles: ['founder', 'manager', 'sales_closer'] },
   { section: 'sales', page: '/enquiries', label: 'Website enquiries', icon: Inbox, roles: ['founder', 'manager', 'demo_lead', 'sales_closer'] },
   { section: 'sales', page: '/students', label: 'Students', icon: GraduationCap, roles: ['founder', 'manager', 'sales_closer'] },
-  { section: 'sales', page: '/student-certificates', label: 'Certificates', icon: Award, roles: ['founder', 'manager', 'lead', 'account_manager', 'sales_closer'] },
+  { section: 'sales', page: '/student-certificates', label: 'Certificates', icon: Award, roles: ['founder', 'manager', 'lead', 'account_manager', 'sales_closer', 'demo_lead'] },
   { section: 'sales', page: '/custom-payments', label: 'Custom payments', icon: DollarSign, roles: ['founder', 'manager', 'sales_closer'] },
 
   // ── Client success (team-scoped for manager/lead/AM) ─────────────────
@@ -288,6 +288,7 @@ export function Sidebar({ mobileOpen = false, onMobileClose }: { mobileOpen?: bo
     if (page === '/renewals') return metrics.renewalsDue;
     if (page === '/follow-up-payments') return metrics.followUpActiveTotal;
     if (page === '/issues') return metrics.escalationCount || 0;
+    if (page === '/student-certificates') return metrics.certificatesPending || 0;
     return 0;
   };
 

@@ -48,6 +48,9 @@ services:
       # ── Frontend origin (CORS) ──────────────────────────────────────
       - key: CLIENT_ORIGIN
         sync: false           # Set in dashboard: https://mits-frontend.onrender.com
+      # Hub staff app link used in staff alert emails (e.g. certificate requests)
+      - key: PORTAL_URL
+        value: https://mits-frontend.onrender.com
       # ── System SMTP fallback (used until each user adds their own gmail) ─
       - key: SMTP_HOST
         value: smtp.gmail.com

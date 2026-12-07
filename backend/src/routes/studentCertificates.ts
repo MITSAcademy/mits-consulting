@@ -6,7 +6,7 @@
  *  - publicCertificatesRouter   (/api/public/certificates) — anyone verifies a
  *    certificate number from mitsedge.com/certificate-verification. No auth.
  *  - staffCertificatesRouter    (/api/student-certificates) — staff approve,
- *    reject, revoke and resend.
+ *    reject, correct, revoke and resend.
  *
  * Learners apply after finishing a paid course; the Hub has no completion data,
  * so staff confirm completion before approving. Only staff approval assigns a
@@ -21,11 +21,14 @@ import { requireStudentAuth, StudentRequest } from '../lib/studentAuth';
 import { audit } from '../lib/audit';
 import { findCourse } from '../lib/courseCatalog';
 import {
+  CERTIFICATE_STAFF_ROLES,
   CERTIFICATE_STATUSES,
   PREVIEW_NUMBER,
   applySchema,
   approveSchema,
   certificateFilename,
+  completedBeforePaidError,
+  correctSchema,
   firstError,
   nextCertificateNumber,
   normaliseCertificateNumber,
@@ -38,6 +41,8 @@ import {
   sendCertificateIssuedEmail,
   sendCertificateRejectedEmail,
   sendCertificateRequestAlert,
+  sendCertificateRequestReceivedEmail,
+  sendCertificateRevokedEmail,
 } from '../lib/studentCertificateEmail';
 import { z } from 'zod';
 
@@ -92,7 +97,7 @@ studentCertificatesRouter.get('/', async (req: StudentRequest, res) => {
     select: {
       id: true, purchaseId: true, courseId: true, courseTitle: true, nameOnCertificate: true,
       status: true, number: true, duration: true, completedOn: true, requestedAt: true,
-      issuedAt: true, rejectionNote: true,
+      issuedAt: true, rejectionNote: true, revokedReason: true,
     },
   });
   res.json({ certificates: rows.map(toStudentView) });
@@ -131,6 +136,24 @@ studentCertificatesRouter.post('/', applyLimiter, async (req: StudentRequest, re
     if (existing.status !== 'REJECTED') {
       return res.status(409).json({ error: 'This certificate cannot be requested again. Please contact us.' });
     }
+  }
+
+  // One certificate per course: a second paid purchase of the same course does
+  // not earn a second certificate.
+  const sameCourse = await prisma.studentCertificate.findFirst({
+    where: {
+      studentId,
+      courseId: purchase.courseId,
+      status: { in: ['REQUESTED', 'ISSUED'] },
+      purchaseId: { not: purchaseId },
+    },
+    select: { id: true },
+  });
+  if (sameCourse) {
+    return res.status(409).json({ error: 'You already have a certificate request for this course.' });
+  }
+
+  if (existing) {
     // Rejected before: the learner may apply again.
     const claimed = await prisma.studentCertificate.updateMany({
       where: { id: existing.id, status: 'REJECTED' },
@@ -159,6 +182,7 @@ studentCertificatesRouter.post('/', applyLimiter, async (req: StudentRequest, re
           courseId: purchase.courseId,
           courseTitle: purchase.courseTitle,
           nameOnCertificate,
+          requestedName: nameOnCertificate,
           learnerNote: note,
           duration: findCourse(purchase.courseId)?.duration ?? null,
         },
@@ -179,6 +203,11 @@ studentCertificatesRouter.post('/', applyLimiter, async (req: StudentRequest, re
     courseTitle: cert.courseTitle,
     learnerNote: note,
     reapplied,
+  });
+  void sendCertificateRequestReceivedEmail({
+    to: req.student!.email,
+    name: nameOnCertificate,
+    courseTitle: cert.courseTitle,
   });
 
   res.status(201).json({ certificate: toStudentView(cert) });
@@ -227,15 +256,17 @@ publicCertificatesRouter.get('/:number', async (req, res) => {
     studentName: cert.nameOnCertificate,
     courseName: cert.courseTitle,
     duration: cert.duration ?? undefined,
+    // Kept for older website builds; mitsedge.com now shows issuedBy + format.
     academyLocation: 'MITS Edge (live online)',
     issuedDate: date ? date.toISOString().slice(0, 10) : undefined,
     issuedBy: 'MITS Edge',
+    format: 'Live online course',
   });
 });
 
 /* ─────────────────────────── Staff ─────────────────────────── */
 
-export const CERTIFICATE_STAFF_ROLES = ['founder', 'manager', 'lead', 'account_manager', 'sales_closer'];
+export { CERTIFICATE_STAFF_ROLES };
 
 staffCertificatesRouter.use(requireAuth, requireRole(...CERTIFICATE_STAFF_ROLES));
 
@@ -246,6 +277,7 @@ const staffSelect = {
   status: true, number: true, duration: true, grade: true, completedOn: true,
   requestedAt: true, issuedAt: true, rejectionNote: true, studentId: true, learnerNote: true,
   reviewedByName: true, reviewedAt: true, emailSentAt: true, revokedReason: true,
+  revokedByName: true, revokedAt: true, completionNote: true, requestedName: true,
   student: { select: { email: true, name: true } },
   purchase: { select: { paidAt: true } },
 } satisfies Prisma.StudentCertificateSelect;
@@ -277,17 +309,21 @@ staffCertificatesRouter.get('/', async (req: AuthedRequest, res) => {
 
 // POST /api/student-certificates/:id/preview — renders without saving.
 staffCertificatesRouter.post('/:id/preview', async (req: AuthedRequest, res) => {
-  const cert = await prisma.studentCertificate.findUnique({ where: { id: req.params.id }, select: { id: true } });
+  const cert = await prisma.studentCertificate.findUnique({
+    where: { id: req.params.id },
+    select: { id: true, purchase: { select: { paidAt: true } } },
+  });
   if (!cert) return res.status(404).json({ error: 'Certificate request not found' });
   const parsed = approveSchema.safeParse(req.body ?? {});
   if (!parsed.success) return res.status(400).json({ error: firstError(parsed.error) });
   const b = parsed.data;
+  const beforePaid = completedBeforePaidError(b.completedOn, cert.purchase?.paidAt);
+  if (beforePaid) return res.status(400).json({ error: beforePaid });
   const pdf = await buildStudentCertificatePdf({
     number: PREVIEW_NUMBER,
     name: b.nameOnCertificate,
     courseTitle: b.courseTitle,
     duration: b.duration,
-    grade: b.grade,
     completedOn: b.completedOn,
     verifyUrl: verifyUrlFor(PREVIEW_NUMBER),
   });
@@ -304,6 +340,8 @@ staffCertificatesRouter.post('/:id/approve', async (req: AuthedRequest, res) => 
   const parsed = approveSchema.safeParse(req.body ?? {});
   if (!parsed.success) return res.status(400).json({ error: firstError(parsed.error) });
   const b = parsed.data;
+  const beforePaid = completedBeforePaidError(b.completedOn, cert.purchase?.paidAt);
+  if (beforePaid) return res.status(400).json({ error: beforePaid });
 
   const now = new Date();
   const number = await nextCertificateNumber(now);
@@ -312,7 +350,6 @@ staffCertificatesRouter.post('/:id/approve', async (req: AuthedRequest, res) => 
     name: b.nameOnCertificate,
     courseTitle: b.courseTitle,
     duration: b.duration,
-    grade: b.grade,
     completedOn: b.completedOn,
     verifyUrl: verifyUrlFor(number),
   });
@@ -326,8 +363,8 @@ staffCertificatesRouter.post('/:id/approve', async (req: AuthedRequest, res) => 
       nameOnCertificate: b.nameOnCertificate,
       courseTitle: b.courseTitle,
       duration: b.duration,
-      grade: b.grade,
       completedOn: b.completedOn,
+      completionNote: b.completionNote,
       pdfB64: pdf.toString('base64'),
       issuedAt: now,
       reviewedById: req.user!.id,
@@ -344,7 +381,7 @@ staffCertificatesRouter.post('/:id/approve', async (req: AuthedRequest, res) => 
     req.user!.id,
     req.user!.name,
     'STUDENT_CERTIFICATE_ISSUED',
-    `${number} — ${b.nameOnCertificate} — ${b.courseTitle} (request ${cert.id})`,
+    `${number} — ${b.nameOnCertificate} — ${b.courseTitle} (request ${cert.id}) — completion confirmed: ${b.completionNote}`,
   ).catch((e) => console.error('[certificates] audit failed:', e));
 
   // The certificate is issued whatever happens to the email.
@@ -442,9 +479,17 @@ staffCertificatesRouter.post('/:id/revoke', async (req: AuthedRequest, res) => {
   const parsed = revokeSchema.safeParse(req.body ?? {});
   if (!parsed.success) return res.status(400).json({ error: firstError(parsed.error) });
 
+  // REVOKED is final: a typo is fixed with Correct, not by revoking.
+  const now = new Date();
   const claimed = await prisma.studentCertificate.updateMany({
     where: { id: cert.id, status: 'ISSUED' },
-    data: { status: 'REVOKED', revokedReason: parsed.data.reason },
+    data: {
+      status: 'REVOKED',
+      revokedReason: parsed.data.reason,
+      revokedById: req.user!.id,
+      revokedByName: req.user!.name,
+      revokedAt: now,
+    },
   });
   if (claimed.count === 0) {
     return res.status(409).json({ error: 'This certificate was just changed by someone else. Please refresh.' });
@@ -457,8 +502,96 @@ staffCertificatesRouter.post('/:id/revoke', async (req: AuthedRequest, res) => {
     `${cert.number} — ${cert.nameOnCertificate} — ${cert.courseTitle}: ${parsed.data.reason}`,
   ).catch((e) => console.error('[certificates] audit failed:', e));
 
+  let emailSent = false;
+  if (cert.student?.email && cert.number) {
+    emailSent = await sendCertificateRevokedEmail({
+      to: cert.student.email,
+      name: cert.nameOnCertificate,
+      courseTitle: cert.courseTitle,
+      number: cert.number,
+      reason: parsed.data.reason,
+    });
+  }
+
   const fresh = await loadStaff(cert.id);
-  res.json({ certificate: toStaffView(fresh!) });
+  res.json({ certificate: toStaffView(fresh!), emailSent });
+});
+
+// POST /api/student-certificates/:id/correct — fix an issued certificate in place.
+// Same number; the PDF is re-rendered and stored; old -> new values are audited.
+staffCertificatesRouter.post('/:id/correct', async (req: AuthedRequest, res) => {
+  const cert = await loadStaff(req.params.id);
+  if (!cert) return res.status(404).json({ error: 'Certificate not found' });
+  if (cert.status !== 'ISSUED' || !cert.number) {
+    return res.status(409).json({ error: 'Only an issued certificate can be corrected.' });
+  }
+  const parsed = correctSchema.safeParse(req.body ?? {});
+  if (!parsed.success) return res.status(400).json({ error: firstError(parsed.error) });
+  const b = parsed.data;
+  const beforePaid = completedBeforePaidError(b.completedOn, cert.purchase?.paidAt);
+  if (beforePaid) return res.status(400).json({ error: beforePaid });
+
+  const number = cert.number;
+  const pdf = await buildStudentCertificatePdf({
+    number,
+    name: b.nameOnCertificate,
+    courseTitle: b.courseTitle,
+    duration: b.duration,
+    completedOn: b.completedOn,
+    verifyUrl: verifyUrlFor(number),
+  });
+
+  const claimed = await prisma.studentCertificate.updateMany({
+    where: { id: cert.id, status: 'ISSUED' },
+    data: {
+      nameOnCertificate: b.nameOnCertificate,
+      courseTitle: b.courseTitle,
+      duration: b.duration,
+      completedOn: b.completedOn,
+      completionNote: b.completionNote,
+      pdfB64: pdf.toString('base64'),
+    },
+  });
+  if (claimed.count === 0) {
+    return res.status(409).json({ error: 'This certificate was just changed by someone else. Please refresh.' });
+  }
+
+  const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : '');
+  const changes = ([
+    ['name', cert.nameOnCertificate, b.nameOnCertificate],
+    ['course', cert.courseTitle, b.courseTitle],
+    ['duration', cert.duration ?? '', b.duration],
+    ['completed on', day(cert.completedOn), day(b.completedOn)],
+    ['completion confirmed', cert.completionNote ?? '', b.completionNote],
+  ] as const)
+    .filter(([, from, to]) => from !== to)
+    .map(([k, from, to]) => `${k}: "${from}" → "${to}"`);
+  await audit(
+    req.user!.id,
+    req.user!.name,
+    'STUDENT_CERTIFICATE_CORRECTED',
+    `${number} (request ${cert.id}) — ${changes.length ? changes.join('; ') : 'no field changed'} — reason: ${b.reason}`,
+  ).catch((e) => console.error('[certificates] audit failed:', e));
+
+  let emailSent = false;
+  if (b.resendEmail && cert.student?.email) {
+    emailSent = await sendCertificateIssuedEmail({
+      to: cert.student.email,
+      name: b.nameOnCertificate,
+      courseTitle: b.courseTitle,
+      number,
+      pdf,
+      corrected: true,
+    });
+    if (emailSent) {
+      await prisma.studentCertificate
+        .update({ where: { id: cert.id }, data: { emailSentAt: new Date() } })
+        .catch((e) => console.error('[certificates] could not record emailSentAt:', e));
+    }
+  }
+
+  const fresh = await loadStaff(cert.id);
+  res.json({ certificate: toStaffView(fresh!), emailSent });
 });
 
 // POST /api/student-certificates/:id/resend — email the issued certificate again.

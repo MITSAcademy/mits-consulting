@@ -6,7 +6,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Award, CheckCircle2, XCircle, Download, Mail, Ban, FileText } from 'lucide-react';
+import { Award, CheckCircle2, XCircle, Download, Mail, Ban, FileText, PencilLine } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useUI } from '@/store/ui';
 import { useAuth } from '@/store/auth';
@@ -27,6 +27,8 @@ interface StaffCertificate {
   courseId: number;
   courseTitle: string;
   nameOnCertificate: string;
+  /** The name the learner first asked for at apply time (never overwritten). */
+  requestedName?: string | null;
   status: CertStatus;
   number: string | null;
   duration: string | null;
@@ -44,14 +46,19 @@ interface StaffCertificate {
   reviewedAt: string | null;
   emailSentAt: string | null;
   revokedReason: string | null;
+  revokedByName?: string | null;
+  revokedAt?: string | null;
+  /** Internal: how staff confirmed completion. Never shown to learners. */
+  completionNote?: string | null;
 }
 
-interface ApproveBody {
+/** Fields printed on the certificate plus the internal completion note. */
+interface CertDetails {
   nameOnCertificate: string;
   courseTitle: string;
   duration: string;
   completedOn: string;
-  grade?: string;
+  completionNote: string;
 }
 
 const TABS: { key: Tab; label: string }[] = [
@@ -69,20 +76,105 @@ const STATUS_PILL: Record<CertStatus, 'amber' | 'green' | 'red' | 'grey'> = {
   REVOKED: 'grey',
 };
 
-function fmtDate(d: string | null) {
+function fmtDate(d: string | null | undefined) {
   if (!d) return '—';
   return new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
-function fmtDateTime(d: string | null) {
+/** For date-only values stored as UTC midnight (completedOn): format the UTC calendar day. */
+function fmtDay(d: string | null | undefined) {
+  if (!d) return '—';
+  return new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+}
+
+function fmtDateTime(d: string | null | undefined) {
   if (!d) return '—';
   return new Date(d).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
+const pad2 = (n: number) => String(n).padStart(2, '0');
+const ymd = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+
 function todayLocal() {
-  const d = new Date();
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  return ymd(new Date());
+}
+
+/** Local YYYY-MM-DD of an ISO timestamp (or '' when missing). */
+function isoToYmd(d: string | null | undefined) {
+  return d ? ymd(new Date(d)) : '';
+}
+
+/**
+ * UTC YYYY-MM-DD of an ISO timestamp (or '' when missing). Used for completedOn (a
+ * date-only value stored as UTC midnight, so the local day would be a day early west
+ * of UTC) and for the payment day, which the backend also compares by UTC date
+ * (completedBeforePaidError), so the min, the client error and the server error agree.
+ */
+function utcYmd(d: string | null | undefined) {
+  return d ? new Date(d).toISOString().slice(0, 10) : '';
+}
+
+function daysAgo(d: string) {
+  const ms = new Date(todayLocal()).getTime() - new Date(isoToYmd(d)).getTime();
+  return Math.max(0, Math.round(ms / 86_400_000));
+}
+
+/**
+ * Rough minimum length of a course from a catalog duration such as "6 Weeks (42 hrs)" or
+ * "6 Months (180 hrs)". Returns null when the text cannot be read. Used for a warning only.
+ */
+function parseDurationDays(duration: string): number | null {
+  const m = /(\d+(?:\.\d+)?)\s*(week|wk|month|mo|day)/i.exec(duration || '');
+  if (!m) return null;
+  const n = parseFloat(m[1]);
+  const unit = m[2].toLowerCase();
+  if (unit.startsWith('w')) return Math.round(n * 7);
+  if (unit.startsWith('m')) return Math.round(n * 30);
+  return Math.round(n);
+}
+
+function addDays(ymdStr: string, days: number) {
+  const [y, mo, d] = ymdStr.split('-').map(Number);
+  return ymd(new Date(y, mo - 1, d + days));
+}
+
+/* Name rule — must match the Hub backend and mitsedge.com exactly (same clean-up, same message). */
+const NAME_RE = /^[A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u00FF .'\-,]{2,80}$/;
+const HAS_LETTER_RE = /[A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u00FF]/;
+const NAME_MSG = 'Please write your name in English letters, as it should appear on the certificate.';
+
+/** NFC, trim, single spaces, curly apostrophes made straight — as the backend and mitsedge.com do. */
+function normaliseName(raw: string) {
+  return raw.normalize('NFC').trim().replace(/\s+/g, ' ').replace(/[\u2018\u2019]/g, "'");
+}
+
+function validateDetails(f: CertDetails, paidAt: string | null): Partial<Record<keyof CertDetails, string>> {
+  const errs: Partial<Record<keyof CertDetails, string>> = {};
+  const name = normaliseName(f.nameOnCertificate);
+  if (!NAME_RE.test(name) || !HAS_LETTER_RE.test(name)) errs.nameOnCertificate = NAME_MSG;
+  const title = f.courseTitle.trim();
+  if (title.length < 2) errs.courseTitle = 'Course title is required (at least 2 characters).';
+  else if (title.length > 160) errs.courseTitle = 'Course title must be 160 characters or fewer.';
+  const dur = f.duration.trim();
+  if (!dur) errs.duration = 'Duration is required.';
+  else if (dur.length > 60) errs.duration = 'Duration must be 60 characters or fewer.';
+  if (!f.completedOn) errs.completedOn = 'Choose the completion date.';
+  else if (f.completedOn > todayLocal()) errs.completedOn = 'Completion date cannot be in the future.';
+  else if (paidAt && f.completedOn < utcYmd(paidAt)) errs.completedOn = `Completion date cannot be before the payment date (${fmtDay(utcYmd(paidAt))}).`;
+  const note = f.completionNote.trim();
+  if (note.length < 3) errs.completionNote = 'Say how completion was confirmed (at least 3 characters).';
+  else if (note.length > 300) errs.completionNote = 'Keep this to 300 characters or fewer.';
+  return errs;
+}
+
+function detailsBody(f: CertDetails): CertDetails {
+  return {
+    nameOnCertificate: normaliseName(f.nameOnCertificate),
+    courseTitle: f.courseTitle.trim(),
+    duration: f.duration.trim(),
+    completedOn: f.completedOn,
+    completionNote: f.completionNote.trim(),
+  };
 }
 
 function errMsg(e: any, fallback = 'Failed') {
@@ -112,52 +204,121 @@ function triggerDownload(blob: Blob, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
-/* ── Approve dialog ─────────────────────────────────────────────────────── */
-function ApproveDialog({ cert, open, onClose }: { cert: StaffCertificate; open: boolean; onClose: () => void }) {
-  const qc = useQueryClient();
+function FieldError({ id, msg }: { id: string; msg?: string }) {
+  if (!msg) return null;
+  // Plain text tied to its field with aria-describedby; no role="alert", so screen
+  // readers are not interrupted on every keystroke. Shown only after a blur.
+  return <div id={id} className="text-[11px] mt-1" style={{ color: 'var(--status-red)' }}>{msg}</div>;
+}
+
+/* ── Shared certificate details form (approve + correct) ────────────────── */
+function CertDetailsFields({
+  idPrefix, cert, form, setForm, errors, touched,
+}: {
+  idPrefix: string;
+  cert: StaffCertificate;
+  form: CertDetails;
+  setForm: React.Dispatch<React.SetStateAction<CertDetails>>;
+  errors: Partial<Record<keyof CertDetails, string>>;
+  touched: boolean;
+}) {
+  const set = (k: keyof CertDetails) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+    setForm((f) => ({ ...f, [k]: e.target.value }));
+  const show = (k: keyof CertDetails) => (touched ? errors[k] : undefined);
+  const id = (k: string) => `${idPrefix}-${k}`;
+  const describedBy = (k: keyof CertDetails, extra?: string) =>
+    [show(k) ? id(`${k}-err`) : '', extra || ''].filter(Boolean).join(' ') || undefined;
+
+  // Amber warning (never blocks): completion earlier than payment date + the course length.
+  const courseDays = parseDurationDays(form.duration || cert.defaultDuration || '');
+  const earliestLikely = cert.paidAt && courseDays ? addDays(utcYmd(cert.paidAt), courseDays) : null;
+  const earlyWarning = !!(form.completedOn && earliestLikely && form.completedOn < earliestLikely && !errors.completedOn);
+
+  return (
+    <>
+      <div className="mb-4 px-3 py-2 rounded-lg text-[12px] space-y-0.5" style={{ background: 'var(--bg-input)', border: '1px solid var(--brand-borderSoft)' }}>
+        <div>
+          <span className="muted">Paid on:</span>{' '}
+          <span style={{ color: 'var(--brand-text)' }}>
+            {cert.paidAt ? `${fmtDate(cert.paidAt)} (${daysAgo(cert.paidAt)} days ago)` : 'unknown'}
+          </span>
+        </div>
+        <div>
+          <span className="muted">Course duration (catalog):</span>{' '}
+          <span style={{ color: 'var(--brand-text)' }}>{cert.defaultDuration || 'not listed'}</span>
+        </div>
+        {cert.requestedName && cert.requestedName !== normaliseName(form.nameOnCertificate) && (
+          <div><span className="muted">Learner asked for:</span> <span style={{ color: 'var(--brand-text)' }}>{cert.requestedName}</span></div>
+        )}
+        {cert.learnerNote && (
+          <div><span className="muted">Learner note:</span> <span style={{ color: 'var(--brand-text)' }}>{cert.learnerNote}</span></div>
+        )}
+      </div>
+      <div className="form-row">
+        <Label htmlFor={id('name')}>Name on certificate</Label>
+        <Input id={id('name')} value={form.nameOnCertificate} onChange={set('nameOnCertificate')} maxLength={80}
+          aria-invalid={!!show('nameOnCertificate')} aria-describedby={describedBy('nameOnCertificate')} />
+        <FieldError id={id('nameOnCertificate-err')} msg={show('nameOnCertificate')} />
+      </div>
+      <div className="form-row">
+        <Label htmlFor={id('course')}>Course title</Label>
+        <Input id={id('course')} value={form.courseTitle} onChange={set('courseTitle')} maxLength={160}
+          aria-invalid={!!show('courseTitle')} aria-describedby={describedBy('courseTitle')} />
+        <FieldError id={id('courseTitle-err')} msg={show('courseTitle')} />
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <div className="form-row">
+          <Label htmlFor={id('duration')}>Duration</Label>
+          <Input id={id('duration')} value={form.duration} onChange={set('duration')} maxLength={60} placeholder="e.g. 6 Months (180 hrs)"
+            aria-invalid={!!show('duration')} aria-describedby={describedBy('duration')} />
+          <FieldError id={id('duration-err')} msg={show('duration')} />
+        </div>
+        <div className="form-row">
+          <Label htmlFor={id('completed')}>Completion date</Label>
+          <Input id={id('completed')} type="date" value={form.completedOn} onChange={set('completedOn')}
+            min={utcYmd(cert.paidAt) || undefined} max={todayLocal()} required
+            aria-invalid={!!show('completedOn')}
+            aria-describedby={describedBy('completedOn', earlyWarning ? id('early') : '')} />
+          <FieldError id={id('completedOn-err')} msg={show('completedOn')} />
+        </div>
+      </div>
+      {earlyWarning && (
+        <div id={id('early')} role="status" className="mb-3 px-3 py-2 rounded-lg text-[12px]"
+          style={{
+            background: 'color-mix(in srgb, var(--status-amber) 12%, transparent)',
+            border: '1px solid var(--status-amber)',
+            borderLeftWidth: 4,
+            color: 'var(--brand-text)', // body text keeps theme contrast; the amber border marks it as a warning
+          }}>
+          <strong style={{ color: 'var(--status-amber)' }}>Check:</strong>{' '}
+          this date is earlier than the payment date plus the course length (about {fmtDay(earliestLikely)}).
+          Check the learner really finished the course before issuing.
+        </div>
+      )}
+      <div className="form-row">
+        <Label htmlFor={id('note')}>How was completion confirmed? (internal)</Label>
+        <Textarea id={id('note')} value={form.completionNote} onChange={set('completionNote')} maxLength={300}
+          placeholder="e.g. Trainer confirmed attendance and project, 5 Dec"
+          aria-invalid={!!show('completionNote')} aria-describedby={[id('note-hint'), show('completionNote') ? id('completionNote-err') : ''].filter(Boolean).join(' ')} />
+        <div id={id('note-hint')} className="text-[10px] muted mt-1">
+          {form.completionNote.trim().length}/300 — staff only; never shown to the learner or on verification.
+        </div>
+        <FieldError id={id('completionNote-err')} msg={show('completionNote')} />
+      </div>
+    </>
+  );
+}
+
+/** Opens a PDF preview of the given details in a new tab (falls back to a download). */
+function usePreview(cert: StaffCertificate) {
   const showToast = useUI((s) => s.showToast);
-  const [form, setForm] = useState<ApproveBody>(() => ({
-    nameOnCertificate: cert.nameOnCertificate,
-    courseTitle: cert.courseTitle,
-    duration: cert.defaultDuration || cert.duration || '',
-    completedOn: todayLocal(),
-    grade: '',
-  }));
   const [previewing, setPreviewing] = useState(false);
-
-  const body = (): ApproveBody => {
-    const b: ApproveBody = {
-      nameOnCertificate: form.nameOnCertificate.trim(),
-      courseTitle: form.courseTitle.trim(),
-      duration: form.duration.trim(),
-      completedOn: form.completedOn,
-    };
-    const g = form.grade?.trim();
-    if (g) b.grade = g;
-    return b;
-  };
-
-  const valid = form.nameOnCertificate.trim().length >= 2 && form.courseTitle.trim().length > 0 && !!form.completedOn;
-
-  const approve = useMutation({
-    mutationFn: () => api.post(`/student-certificates/${cert.id}/approve`, body()),
-    onSuccess: (r: any) => {
-      qc.invalidateQueries({ queryKey: ['student-certificates'] });
-      const c = r?.data?.certificate as StaffCertificate | undefined;
-      const label = c?.number ? `Certificate ${c.number}` : 'Certificate';
-      if (c?.emailSentAt) showToast(`${label} issued and emailed to the learner`);
-      else showToast(`${label} issued, but the email was not sent — use Resend`, 'warning');
-      onClose();
-    },
-    onError: (e: any) => showToast(errMsg(e, 'Could not issue certificate'), 'error'),
-  });
-
-  const preview = async () => {
+  const preview = async (details: CertDetails) => {
     // Open the tab synchronously so popup blockers allow it, then point it at the PDF.
     const win = window.open('', '_blank');
     setPreviewing(true);
     try {
-      const r = await api.post(`/student-certificates/${cert.id}/preview`, body(), { responseType: 'blob' });
+      const r = await api.post(`/student-certificates/${cert.id}/preview`, detailsBody(details), { responseType: 'blob' });
       const blob = new Blob([r.data], { type: 'application/pdf' });
       const url = URL.createObjectURL(blob);
       if (win) win.location.href = url;
@@ -170,8 +331,38 @@ function ApproveDialog({ cert, open, onClose }: { cert: StaffCertificate; open: 
       setPreviewing(false);
     }
   };
+  return { preview, previewing };
+}
 
-  const set = (k: keyof ApproveBody) => (e: React.ChangeEvent<HTMLInputElement>) => setForm((f) => ({ ...f, [k]: e.target.value }));
+/* ── Approve dialog ─────────────────────────────────────────────────────── */
+function ApproveDialog({ cert, open, onClose }: { cert: StaffCertificate; open: boolean; onClose: () => void }) {
+  const qc = useQueryClient();
+  const showToast = useUI((s) => s.showToast);
+  const [form, setForm] = useState<CertDetails>(() => ({
+    nameOnCertificate: cert.nameOnCertificate,
+    courseTitle: cert.courseTitle,
+    duration: cert.defaultDuration || cert.duration || '',
+    completedOn: '', // deliberately empty: staff must pick the real date
+    completionNote: '',
+  }));
+  const [touched, setTouched] = useState(false);
+  const { preview, previewing } = usePreview(cert);
+  const errors = validateDetails(form, cert.paidAt);
+  const valid = Object.keys(errors).length === 0;
+
+  const approve = useMutation({
+    mutationFn: () => api.post(`/student-certificates/${cert.id}/approve`, detailsBody(form)),
+    onSuccess: (r: any) => {
+      qc.invalidateQueries({ queryKey: ['student-certificates'] });
+      qc.invalidateQueries({ queryKey: ['nav-badges'] });
+      const c = r?.data?.certificate as StaffCertificate | undefined;
+      const label = c?.number ? `Certificate ${c.number}` : 'Certificate';
+      if (c?.emailSentAt) showToast(`${label} issued and emailed to the learner`);
+      else showToast(`${label} issued, but the email was not sent — use Resend`, 'warning');
+      onClose();
+    },
+    onError: (e: any) => showToast(errMsg(e, 'Could not issue certificate'), 'error'),
+  });
 
   return (
     <Dialog open={open} onOpenChange={(v) => { if (!v) onClose(); }}>
@@ -179,40 +370,91 @@ function ApproveDialog({ cert, open, onClose }: { cert: StaffCertificate; open: 
         title="Approve certificate"
         description={`Check the details exactly as they will print. Approving assigns a certificate number, stores the PDF and emails it to ${cert.studentEmail}.`}
       >
-        {cert.learnerNote && (
-          <div className="mb-4 px-3 py-2 rounded-lg text-[12px]" style={{ background: 'var(--bg-input)', border: '1px solid var(--brand-borderSoft)' }}>
-            <span className="muted">Learner note:</span> <span style={{ color: 'var(--brand-text)' }}>{cert.learnerNote}</span>
-          </div>
-        )}
-        <div className="form-row">
-          <Label htmlFor="cert-name">Name on certificate</Label>
-          <Input id="cert-name" value={form.nameOnCertificate} onChange={set('nameOnCertificate')} maxLength={80} />
-        </div>
-        <div className="form-row">
-          <Label htmlFor="cert-course">Course title</Label>
-          <Input id="cert-course" value={form.courseTitle} onChange={set('courseTitle')} />
-        </div>
-        <div className="form-row">
-          <Label htmlFor="cert-duration">Duration</Label>
-          <Input id="cert-duration" value={form.duration} onChange={set('duration')} placeholder="e.g. 6 Months (180 hrs)" />
-        </div>
-        <div className="grid grid-cols-2 gap-3">
-          <div className="form-row">
-            <Label htmlFor="cert-completed">Completion date</Label>
-            <Input id="cert-completed" type="date" value={form.completedOn} onChange={set('completedOn')} max={todayLocal()} />
-          </div>
-          <div className="form-row">
-            <Label htmlFor="cert-grade">Grade (optional)</Label>
-            <Input id="cert-grade" value={form.grade || ''} onChange={set('grade')} placeholder="Leave blank to omit" maxLength={40} />
-          </div>
+        <div onBlur={() => setTouched(true)}>
+          <CertDetailsFields idPrefix="cert-approve" cert={cert} form={form} setForm={setForm} errors={errors} touched={touched} />
         </div>
         <DialogFooter>
           <Button onClick={onClose} disabled={approve.isPending}>Cancel</Button>
-          <Button onClick={preview} disabled={!valid || previewing} loading={previewing}>
+          <Button onClick={() => preview(form)} disabled={!valid || previewing} loading={previewing}>
             <FileText size={12} /> Preview PDF
           </Button>
           <Button variant="success" disabled={!valid || approve.isPending} loading={approve.isPending} onClick={() => approve.mutate()}>
             <CheckCircle2 size={12} /> Approve &amp; issue
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/* ── Correct dialog (ISSUED only; same number, re-rendered PDF) ─────────── */
+function CorrectDialog({ cert, open, onClose }: { cert: StaffCertificate; open: boolean; onClose: () => void }) {
+  const qc = useQueryClient();
+  const showToast = useUI((s) => s.showToast);
+  const [form, setForm] = useState<CertDetails>(() => ({
+    nameOnCertificate: cert.nameOnCertificate,
+    courseTitle: cert.courseTitle,
+    duration: cert.duration || cert.defaultDuration || '',
+    completedOn: utcYmd(cert.completedOn),
+    completionNote: cert.completionNote || '',
+  }));
+  const [reason, setReason] = useState('');
+  const [resendEmail, setResendEmail] = useState(true);
+  const [touched, setTouched] = useState(false);
+  const { preview, previewing } = usePreview(cert);
+  const errors = validateDetails(form, cert.paidAt);
+  const reasonLen = reason.trim().length;
+  const reasonErr = reasonLen < 3 ? 'Give a reason (at least 3 characters).' : reasonLen > 300 ? 'Keep the reason to 300 characters or fewer.' : undefined;
+  const unchanged =
+    normaliseName(form.nameOnCertificate) === cert.nameOnCertificate &&
+    form.courseTitle.trim() === cert.courseTitle &&
+    form.duration.trim() === (cert.duration || '') &&
+    form.completedOn === utcYmd(cert.completedOn) &&
+    form.completionNote.trim() === (cert.completionNote || '');
+  const valid = Object.keys(errors).length === 0 && !reasonErr && !unchanged;
+
+  const correct = useMutation({
+    mutationFn: () => api.post(`/student-certificates/${cert.id}/correct`, { ...detailsBody(form), reason: reason.trim(), resendEmail }),
+    onSuccess: (r: any) => {
+      qc.invalidateQueries({ queryKey: ['student-certificates'] });
+      const c = r?.data?.certificate as StaffCertificate | undefined;
+      const label = `Certificate ${c?.number || cert.number || ''}`.trim();
+      if (!resendEmail) showToast(`${label} corrected`);
+      else if (!(r?.data?.emailSent ?? (!!c?.emailSentAt && c.emailSentAt !== cert.emailSentAt))) showToast(`${label} corrected, but the email was not sent — use Resend`, 'warning');
+      else showToast(`${label} corrected and emailed to the learner`);
+      onClose();
+    },
+    onError: (e: any) => showToast(errMsg(e, 'Could not correct certificate'), 'error'),
+  });
+
+  return (
+    <Dialog open={open} onOpenChange={(v) => { if (!v) onClose(); }}>
+      <DialogContent
+        title={`Correct certificate ${cert.number || ''}`}
+        description="Fix a mistake on an issued certificate. It keeps the same number; the PDF is re-created and the change is recorded in the audit log."
+      >
+        <div onBlur={() => setTouched(true)}>
+          <CertDetailsFields idPrefix="cert-correct" cert={cert} form={form} setForm={setForm} errors={errors} touched={touched} />
+          <div className="form-row">
+            <Label htmlFor="cert-correct-reason">Reason for the correction (internal)</Label>
+            <Textarea id="cert-correct-reason" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={300}
+              placeholder="e.g. Learner reported a spelling mistake in the surname"
+              aria-invalid={touched && !!reasonErr} aria-describedby={touched && reasonErr ? 'cert-correct-reason-err' : undefined} />
+            <FieldError id="cert-correct-reason-err" msg={touched ? reasonErr : undefined} />
+          </div>
+          <label className="flex items-center gap-2 text-[12px] mb-2" style={{ color: 'var(--brand-text)' }}>
+            <input type="checkbox" checked={resendEmail} onChange={(e) => setResendEmail(e.target.checked)} />
+            Email the corrected certificate to {cert.studentEmail}
+          </label>
+          {unchanged && <div className="text-[11px] muted">Change at least one field to save a correction.</div>}
+        </div>
+        <DialogFooter>
+          <Button onClick={onClose} disabled={correct.isPending}>Cancel</Button>
+          <Button onClick={() => preview(form)} disabled={Object.keys(errors).length > 0 || previewing} loading={previewing}>
+            <FileText size={12} /> Preview PDF
+          </Button>
+          <Button variant="success" disabled={!valid || correct.isPending} loading={correct.isPending} onClick={() => correct.mutate()}>
+            <PencilLine size={12} /> Save correction
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -229,6 +471,7 @@ function RejectDialog({ cert, open, onClose }: { cert: StaffCertificate; open: b
     mutationFn: () => api.post(`/student-certificates/${cert.id}/reject`, { rejectionNote: note.trim() }),
     onSuccess: (r: any) => {
       qc.invalidateQueries({ queryKey: ['student-certificates'] });
+      qc.invalidateQueries({ queryKey: ['nav-badges'] });
       if (r?.data?.emailSent) showToast('Request rejected — learner emailed the reason');
       else showToast('Request rejected, but the email to the learner was not sent', 'warning');
       onClose();
@@ -265,11 +508,14 @@ function RevokeDialog({ cert, open, onClose }: { cert: StaffCertificate; open: b
   const showToast = useUI((s) => s.showToast);
   const [reason, setReason] = useState('');
   const [confirming, setConfirming] = useState(false);
+  const len = reason.trim().length; // backend revokeSchema: 3–500
   const revoke = useMutation({
     mutationFn: () => api.post(`/student-certificates/${cert.id}/revoke`, { reason: reason.trim() }),
-    onSuccess: () => {
+    onSuccess: (r: any) => {
       qc.invalidateQueries({ queryKey: ['student-certificates'] });
-      showToast(`Certificate ${cert.number || ''} revoked`);
+      const label = `Certificate ${cert.number || ''}`.trim();
+      if (r?.data?.emailSent === false) showToast(`${label} revoked, but the email to the learner was not sent`, 'warning');
+      else showToast(`${label} revoked — learner emailed the reason`);
       setConfirming(false);
       onClose();
     },
@@ -280,16 +526,18 @@ function RevokeDialog({ cert, open, onClose }: { cert: StaffCertificate; open: b
       <Dialog open={open && !confirming} onOpenChange={(v) => { if (!v) onClose(); }}>
         <DialogContent
           title={`Revoke certificate ${cert.number || ''}`}
-          description="After revoking, verification on mitsedge.com will say this certificate is not valid. This is recorded in the audit log."
+          description="Revoking is final: verification on mitsedge.com will say this certificate is not valid, and the learner is emailed the reason. To fix a typo, use Correct instead. This is recorded in the audit log."
           className="max-w-[480px]"
         >
           <div className="form-row">
-            <Label htmlFor="cert-revoke">Reason (internal)</Label>
-            <Textarea id="cert-revoke" autoFocus value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} />
+            <Label htmlFor="cert-revoke">Reason (emailed to the learner)</Label>
+            <Textarea id="cert-revoke" autoFocus value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500}
+              aria-describedby="cert-revoke-count" />
+            <div id="cert-revoke-count" className="text-[10px] muted mt-1">{len}/500 — at least 3 characters</div>
           </div>
           <DialogFooter>
             <Button onClick={onClose}>Cancel</Button>
-            <Button variant="danger" disabled={!reason.trim()} onClick={() => setConfirming(true)}>
+            <Button variant="danger" disabled={len < 3 || len > 500} onClick={() => setConfirming(true)}>
               <Ban size={12} /> Revoke…
             </Button>
           </DialogFooter>
@@ -312,7 +560,7 @@ function RevokeDialog({ cert, open, onClose }: { cert: StaffCertificate; open: b
 function RowActions({ cert }: { cert: StaffCertificate }) {
   const qc = useQueryClient();
   const showToast = useUI((s) => s.showToast);
-  const [dialog, setDialog] = useState<'approve' | 'reject' | 'revoke' | null>(null);
+  const [dialog, setDialog] = useState<'approve' | 'reject' | 'revoke' | 'correct' | null>(null);
   const [downloading, setDownloading] = useState(false);
 
   const resend = useMutation({
@@ -352,6 +600,7 @@ function RowActions({ cert }: { cert: StaffCertificate }) {
       )}
       {cert.status === 'ISSUED' && (
         <>
+          <Button size="sm" onClick={() => setDialog('correct')}><PencilLine size={11} /> Correct</Button>
           <Button size="sm" onClick={() => resend.mutate()} loading={resend.isPending} disabled={resend.isPending}><Mail size={11} /> Resend</Button>
           <Button size="sm" variant="danger" onClick={() => setDialog('revoke')}><Ban size={11} /> Revoke</Button>
         </>
@@ -359,6 +608,7 @@ function RowActions({ cert }: { cert: StaffCertificate }) {
       {dialog === 'approve' && <ApproveDialog cert={cert} open onClose={close} />}
       {dialog === 'reject' && <RejectDialog cert={cert} open onClose={close} />}
       {dialog === 'revoke' && <RevokeDialog cert={cert} open onClose={close} />}
+      {dialog === 'correct' && <CorrectDialog cert={cert} open onClose={close} />}
     </div>
   );
 }
@@ -424,7 +674,7 @@ export function StudentCertificatesPage() {
       <Page>
         {isLoading && <div className="muted text-sm p-6">Loading…</div>}
         {isError && (
-          <div className="card p-4 text-[13px]" style={{ color: '#fca5a5' }}>
+          <div className="card p-4 text-[13px]" style={{ color: 'var(--status-red)' }}>
             Could not load certificates: {errMsg(error, 'unknown error')}
           </div>
         )}
@@ -493,16 +743,24 @@ export function StudentCertificatesPage() {
                         </div>
                       )}
                       {c.completedOn && c.status !== 'REQUESTED' && (
-                        <div className="muted" style={{ whiteSpace: 'nowrap' }}>Completed {fmtDate(c.completedOn)}</div>
+                        <div className="muted" style={{ whiteSpace: 'nowrap' }}>Completed {fmtDay(c.completedOn)}</div>
                       )}
                       {c.reviewedByName && (
-                        <div className="muted" style={{ whiteSpace: 'nowrap' }}>By {c.reviewedByName} · {fmtDate(c.reviewedAt)}</div>
+                        <div className="muted" style={{ whiteSpace: 'nowrap' }}>
+                          {c.status === 'REJECTED' ? 'Rejected' : c.status === 'REQUESTED' ? 'Reviewed' : 'Issued'} by {c.reviewedByName} · {fmtDate(c.reviewedAt)}
+                        </div>
+                      )}
+                      {(c.status === 'ISSUED' || c.status === 'REVOKED') && c.completionNote && (
+                        <div className="muted mt-1" style={{ maxWidth: 240, whiteSpace: 'pre-wrap' }}>Completion confirmed: {c.completionNote}</div>
                       )}
                       {c.status === 'REJECTED' && c.rejectionNote && (
-                        <div className="mt-1" style={{ color: '#fca5a5', maxWidth: 220 }}>Reason: {c.rejectionNote}</div>
+                        <div className="mt-1" style={{ color: 'var(--status-red)', maxWidth: 220 }}>Reason: {c.rejectionNote}</div>
                       )}
-                      {c.status === 'REVOKED' && c.revokedReason && (
-                        <div className="mt-1" style={{ color: '#fca5a5', maxWidth: 220 }}>Revoked: {c.revokedReason}</div>
+                      {c.status === 'REVOKED' && (
+                        <div className="mt-1" style={{ color: 'var(--status-red)', maxWidth: 240 }}>
+                          Revoked{c.revokedByName ? ` by ${c.revokedByName}` : ''}{c.revokedAt ? ` on ${fmtDate(c.revokedAt)}` : ''}
+                          {c.revokedReason ? ` — ${c.revokedReason}` : ''}
+                        </div>
                       )}
                     </td>
                     <td><RowActions cert={c} /></td>
