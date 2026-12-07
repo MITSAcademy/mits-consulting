@@ -119,9 +119,14 @@ export function DemoIntakePage() {
   const [mineOnly, setMineOnly] = useState(isDemoIntake || isRecruiter);
   const [search, setSearch] = useState('');
 
+  // Ask the server for pipeline clients only. GET /clients returns at most 500
+  // clients (newest first); unfiltered, Active / completed / dormant clients
+  // filled that list and older pipeline leads silently dropped off this board.
+  // The Active column comes from groups (below), not from this list.
+  const pipelineStages = STAGES.map((s) => s.key).filter((k) => k !== 'Active').join(',');
   const { data, isLoading } = useQuery({
-    queryKey: ['clients'],
-    queryFn: () => api.get('/clients').then((r) => r.data),
+    queryKey: ['clients', 'pipeline', pipelineStages],
+    queryFn: () => api.get('/clients', { params: { lifecycle: pipelineStages } }).then((r) => r.data),
   });
 
   // Active groups (RegularTrainings) where Anjali/Taran are the coordinator
@@ -135,12 +140,19 @@ export function DemoIntakePage() {
   // "All Team 2" = all pipeline clients
   const PIPELINE_STAGES_TEAM2 = ['Lead','IntakeSent','IntakeReceived','InternalSearch','WithRecruiters',
     'VerificationPending','TrainerMatched','DemoScheduled','DemoDone','FeedbackPending','Active'];
+  // "Mine" for demo_intake: leads I own for intake, leads I created that nobody
+  // owns for intake yet, and unclaimed new leads (the shared intake inbox).
+  // Matching intakeOwnerId alone showed nothing: no screen sets it, so it was
+  // empty on almost every real lead.
+  const isMineForIntake = (c: any) =>
+    c.intakeOwnerId === user.id ||
+    (!c.intakeOwnerId && (c.leadOwnerId === user.id || c.lifecycle === 'Lead'));
   const filtered = mineOnly
     ? isRecruiter
       ? all
       : all.filter((c: any) =>
           PIPELINE_STAGES_TEAM2.includes(c.lifecycle) &&
-          (isDemoIntake ? c.intakeOwnerId === user.id : true)
+          (isDemoIntake ? isMineForIntake(c) : true)
         )
     : all.filter((c: any) => PIPELINE_STAGES_TEAM2.includes(c.lifecycle));
 

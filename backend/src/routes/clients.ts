@@ -425,6 +425,9 @@ clientsRouter.post('/', async (req: AuthedRequest, res) => {
       }
     }
     if (!data.leadOwnerId) data.leadOwnerId = req.user!.id;
+    // A lead punched in by Anjali / Taran is theirs to take through intake, so it
+    // shows under "Mine" on Demo intake (that view matches intakeOwnerId).
+    if (!data.intakeOwnerId && req.user!.role === 'demo_intake') data.intakeOwnerId = req.user!.id;
     const client = await prisma.client.create({ data, include });
     await audit(req.user!.id, req.user!.name, 'CLIENT_CREATE', client.name, { clientId: client.id });
     res.status(201).json(client);
