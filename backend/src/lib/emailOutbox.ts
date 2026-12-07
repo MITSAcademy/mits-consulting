@@ -47,6 +47,70 @@ export async function parkEmail(args: SendEmailArgs, error: unknown): Promise<vo
 }
 
 /**
+ * Write-ahead for a notification that must not be lost: the row is stored
+ * BEFORE the first send attempt, held as SENDING. If the process dies before
+ * markOutboxSent / markOutboxRetry (Render restarts on deploy or when memory
+ * runs out), drainOutbox reclaims the row after 10 minutes and delivers it.
+ * Returns the row id, or null when it could not be stored (send anyway).
+ */
+export async function holdEmail(args: SendEmailArgs): Promise<string | null> {
+  try {
+    const row = await prisma.emailOutbox.create({
+      data: {
+        to: joinAddr(args.to) || '',
+        cc: joinAddr(args.cc),
+        bcc: joinAddr(args.bcc),
+        subject: args.subject,
+        body: args.body,
+        htmlBody: args.htmlBody ?? null,
+        replyTo: args.replyTo ?? null,
+        fromName: args.fromName ?? null,
+        skipVaibhavCc: !!args.skipVaibhavCc,
+        status: 'SENDING',
+        nextAttempt: new Date(Date.now() + BACKOFF_MINUTES[0] * 60_000),
+      },
+      select: { id: true },
+    });
+    return row.id;
+  } catch (e) {
+    console.error('[outbox] could not hold email before sending:', args.subject, e);
+    return null;
+  }
+}
+
+/** The held mail went out: close the row. Never throws. */
+export async function markOutboxSent(id: string | null): Promise<void> {
+  if (!id) return;
+  try {
+    await prisma.emailOutbox.update({
+      where: { id },
+      data: { status: 'SENT', sentAt: new Date(), attempts: 1, lastError: null },
+    });
+  } catch (e) {
+    console.error('[outbox] could not mark held email as sent:', id, e);
+  }
+}
+
+/** Every path failed for the held mail: hand it to the retry worker. Never throws. */
+export async function markOutboxRetry(id: string | null, error: unknown): Promise<void> {
+  if (!id) return;
+  try {
+    await prisma.emailOutbox.update({
+      where: { id },
+      data: {
+        status: 'PENDING',
+        attempts: 1,
+        lastError: String((error as any)?.message || error).slice(0, 500),
+        nextAttempt: new Date(Date.now() + BACKOFF_MINUTES[1] * 60_000),
+      },
+    });
+    console.warn('[outbox] held email queued for retry:', id);
+  } catch (e) {
+    console.error('[outbox] could not queue held email for retry:', id, e);
+  }
+}
+
+/**
  * Attempt every notification that is due. Called on a timer and safe to run
  * concurrently: each row is claimed with a conditional update, so two workers
  * cannot send the same mail twice.

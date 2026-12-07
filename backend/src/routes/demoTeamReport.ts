@@ -266,7 +266,7 @@ demoTeamReportRouter.get('/', async (req: AuthedRequest, res) => {
   const conversion30 = conversion(d30Start);
 
   // ── 9. Referral breakdown — leads grouped by referredBy, with conversion ─
-  const REFERRED_BY_OPTIONS = ['Vaibhav', 'Samita', 'Mitali', 'Saikiran', 'Roshni', 'Direct', 'Others'];
+  const REFERRED_BY_OPTIONS = ['Vaibhav', 'Samita', 'Mitali', 'Saikiran', 'Roshni', 'Website', 'Direct', 'Others'];
   const allClientsForReferral = await prisma.client.findMany({
     where: { lifecycle: { not: 'Lead' as any } }, // exclude raw un-processed leads? No — include all
     select: { referredBy: true, lifecycle: true, createdAt: true },
