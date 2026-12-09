@@ -1407,6 +1407,24 @@ model Enquiry {
   @@index([createdAt])
 }
 
+// -------- SERVER RUNS (one row per start of this process) --------
+// Lets /api/health say why the last restart happened: a run with stopSignal was
+// stopped by the host (deploy, manual restart, maintenance); a run without one
+// was killed or crashed, and lastRssMb is the memory just before.
+model ServerRun {
+  id         String    @id @default(cuid())
+  bootedAt   DateTime  @default(now())
+  lastSeenAt DateTime  @default(now())
+  lastRssMb  Int       @default(0)
+  peakRssMb  Int       @default(0)
+  lastHeapMb Int       @default(0)
+  commit     String?
+  stoppedAt  DateTime?
+  stopSignal String?
+
+  @@index([bootedAt])
+}
+
 // -------- STUDENTS (public signups from mitsedge.com — NOT staff) --------
 // Kept entirely separate from `User`: that model is staff-only and its auth
 // middleware looks up prisma.user, so a staff token must never satisfy a
