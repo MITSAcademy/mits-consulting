@@ -4,7 +4,7 @@
  */
 import { z } from 'zod';
 import { prisma } from './prisma';
-import { findCourse } from './courseCatalog';
+import { courseLengthAtPurchase } from './courseCatalog';
 import { buildStudentCertificatePdf, verifyUrlFor } from './studentCertificatePdf';
 
 export const CERTIFICATE_STATUSES = ['REQUESTED', 'ISSUED', 'REJECTED', 'REVOKED'] as const;
@@ -251,7 +251,7 @@ export function toStaffView(c: StaffRow) {
     studentName: c.student?.name ?? null,
     learnerNote: c.learnerNote ?? null,
     paidAt: iso(c.purchase?.paidAt),
-    defaultDuration: findCourse(c.courseId)?.duration ?? null,
+    defaultDuration: courseLengthAtPurchase(c.courseId, c.purchase?.paidAt),
     reviewedByName: c.reviewedByName ?? null,
     reviewedAt: iso(c.reviewedAt),
     emailSentAt: iso(c.emailSentAt),
