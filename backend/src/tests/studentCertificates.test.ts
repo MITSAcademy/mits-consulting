@@ -121,7 +121,7 @@ function certRow(over: Record<string, any> = {}) {
   };
 }
 
-const paidPurchase = { id: 'pur-1', courseId: 1003, courseTitle: 'Python Fundamentals – Essential', status: 'PAID' };
+const paidPurchase = { id: 'pur-1', courseId: 1003, courseTitle: 'Python Fundamentals – Essential', status: 'PAID', paidAt: PAID_AT };
 
 beforeEach(() => {
   jest.clearAllMocks();

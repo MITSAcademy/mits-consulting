@@ -19,7 +19,7 @@ import { prisma } from '../lib/prisma';
 import { requireAuth, requireRole, AuthedRequest } from '../lib/auth';
 import { requireStudentAuth, StudentRequest } from '../lib/studentAuth';
 import { audit } from '../lib/audit';
-import { findCourse } from '../lib/courseCatalog';
+import { courseLengthAtPurchase } from '../lib/courseCatalog';
 import {
   CERTIFICATE_STAFF_ROLES,
   CERTIFICATE_STATUSES,
@@ -113,7 +113,7 @@ studentCertificatesRouter.post('/', applyLimiter, async (req: StudentRequest, re
   // Scoped to the caller, so someone else's purchase id reads as not found.
   const purchase = await prisma.studentPurchase.findFirst({
     where: { id: purchaseId, studentId },
-    select: { id: true, courseId: true, courseTitle: true, status: true },
+    select: { id: true, courseId: true, courseTitle: true, status: true, paidAt: true },
   });
   if (!purchase) return res.status(404).json({ error: 'Purchase not found' });
   if (purchase.status !== 'PAID') {
@@ -184,7 +184,7 @@ studentCertificatesRouter.post('/', applyLimiter, async (req: StudentRequest, re
           nameOnCertificate,
           requestedName: nameOnCertificate,
           learnerNote: note,
-          duration: findCourse(purchase.courseId)?.duration ?? null,
+          duration: courseLengthAtPurchase(purchase.courseId, purchase.paidAt),
         },
       });
     } catch (e) {

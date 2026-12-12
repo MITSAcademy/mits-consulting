@@ -11,6 +11,7 @@
  */
 
 import catalog from './courseCatalog.data.json';
+import oldLengths from './courseLengthsBeforeDec2026.data.json';
 
 export interface CatalogCourse {
   id: number;
@@ -25,6 +26,25 @@ const BY_ID = new Map<number, CatalogCourse>((catalog as CatalogCourse[]).map((c
 
 export function findCourse(id: number): CatalogCourse | undefined {
   return BY_ID.get(id);
+}
+
+/**
+ * When the catalog of 12 Dec 2026 went live: most courses changed length that
+ * day and 25 were merged into others and left the catalog.
+ */
+export const NEW_LENGTHS_FROM = new Date('2026-12-12T11:00:00Z');
+
+/**
+ * The length of the course a learner paid for, printed on certificates. Anyone
+ * who paid before NEW_LENGTHS_FROM took the course at its old length, so it is
+ * read from the list kept from that day, not from today's catalog.
+ */
+export function courseLengthAtPurchase(courseId: number, paidAt: Date | null | undefined): string | null {
+  if (paidAt && paidAt < NEW_LENGTHS_FROM) {
+    const old = (oldLengths as Record<string, string>)[String(courseId)];
+    if (old) return old;
+  }
+  return findCourse(courseId)?.duration ?? null;
 }
 
 /**
