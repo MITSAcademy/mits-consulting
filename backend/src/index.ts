@@ -100,6 +100,7 @@ import { demosRouter } from './routes/demos';
 import { marketingCampaignsRouter } from './routes/marketingCampaigns';
 import { prisma } from './lib/prisma';
 import { drainOutbox, outboxHealth } from './lib/emailOutbox';
+import { startRun, beatRun, stopRun, recentRuns } from './lib/serverRuns';
 import { testPricedCourses } from './lib/courseCatalog';
 import { reconcilePendingPurchases } from './routes/studentCheckout';
 import { payglocalEnabled } from './lib/payglocal';
@@ -141,8 +142,9 @@ const apiLimiter = rateLimit({
 });
 
 app.use('/api/auth', authLimiter);
-app.use('/api', apiLimiter);
 
+// Registered before the general limiter: the host's health check must never get
+// a 429, or a busy minute could look like an outage and trigger a restart.
 app.get('/api/health', async (_req, res) => {
   try {
     await prisma.$queryRaw`SELECT 1`;
@@ -153,11 +155,15 @@ app.get('/api/health', async (_req, res) => {
     const m = process.memoryUsage();
     const mb = (n: number) => Math.round(n / 1024 / 1024);
     const mem = { rss: mb(m.rss), heapUsed: mb(m.heapUsed), heapTotal: mb(m.heapTotal), external: mb(m.external) };
-    res.json({ ok: true, db: true, mail, mem, uptimeSec: Math.round(process.uptime()), ts: Date.now() });
+    // The last few starts of this process and how each one ended.
+    const runs = await recentRuns().catch(() => null);
+    res.json({ ok: true, db: true, mail, mem, uptimeSec: Math.round(process.uptime()), ts: Date.now(), runs });
   } catch (err: any) {
     res.status(503).json({ ok: false, db: false, error: err?.message ?? 'DB unreachable' });
   }
 });
+
+app.use('/api', apiLimiter);
 
 // Serve uploaded files (audio recordings, screenshots, skill matrices).
 // In production, replace with S3/Cloudinary + signed URLs.
@@ -648,7 +654,7 @@ app.use((err: any, _req: express.Request, res: express.Response, _next: express.
   res.status(err.status || 500).json({ error: err.message || 'Server error' });
 });
 
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   console.log(`[mits-backend] listening on :${PORT}`);
   // Checkout refuses these, but say so at boot so a test price is noticed
   // before a buyer meets the "cannot be purchased" message.
@@ -657,8 +663,10 @@ app.listen(PORT, () => {
   }
   initScheduler();
   // Log memory every minute so Render logs show what was growing before a restart
+  startRun();
   setInterval(() => {
     const m = process.memoryUsage();
+    beatRun();
     console.log(`[mem] rss=${Math.round(m.rss/1024/1024)}MB heap=${Math.round(m.heapUsed/1024/1024)}/${Math.round(m.heapTotal/1024/1024)}MB external=${Math.round(m.external/1024/1024)}MB`);
   }, 60 * 1000);
 
@@ -689,3 +697,17 @@ app.listen(PORT, () => {
   drain(); // catch up on anything parked while the process was down
   setInterval(drain, 60 * 1000);
 });
+
+// The host sends SIGTERM before a deploy, a manual restart or maintenance. Record
+// it, so a restart with no record is known to be a kill (memory) or a crash.
+let stopping = false;
+for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+  process.on(signal, () => {
+    if (stopping) return;
+    stopping = true;
+    console.log(`[mits-backend] ${signal} received, stopping`);
+    // Never wait longer than 5 s: the host kills the process after its grace period.
+    setTimeout(() => process.exit(0), 5000);
+    stopRun(signal).finally(() => server.close(() => process.exit(0)));
+  });
+}
